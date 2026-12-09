@@ -200,6 +200,14 @@ def extract_update(generate, text, state):
                     hits.append(item['name'])
             if len(hits) == 1:
                 data['equipment'] = hits[0]
+    # Equipment IDs ("EQ003") are resolved deterministically, wherever they appear in the message.
+    id_match = re.search(r"\beq\d{3}\b", lower)
+    if id_match and search_equipment(id_match.group(0)):
+        data['equipment'] = search_equipment(id_match.group(0))[0]['name']
+    # Store a single matching inventory item under its canonical name (not the raw text or ID).
+    single = search_equipment(data.get('equipment') or '')
+    if len(single) == 1:
+        data['equipment'] = single[0]['name']
     # Exact inventory selections are deterministic and retain previous dates.
     selection = text.strip().rstrip('.!')
     if search_equipment(selection):
@@ -346,6 +354,8 @@ def catalogue_text():
     lines = [f"- **{category}**: {', '.join(names)}" for category, names in groups.items()]
     return 'I can check stock and simulate loans for:\n\n' + '\n'.join(lines) + '\n'
 
+ANOTHER_DATE_RE = re.compile(r"\b(another|different|other|new|later|earlier)\s+(date|dates|day|days|time|period)\b|\bchange (the )?(date|dates)\b")
+
 HOW_TO_ASK = "Tell me the item, the start date and how many days you need it, e.g. \"foldable walker from tomorrow for 5 days\"."
 
 class MedLoan:
@@ -410,6 +420,9 @@ class MedLoan:
             # Unreadable model output means "not understood": change nothing and keep any open offer.
             self.trace.append(dict(execution_mode='nlu_unreadable', error=str(exc)))
             update = {}
+        # "another date": forget the old start date (keep the item and duration) and ask for a new one.
+        if ANOTHER_DATE_RE.search(command) and 'start_date' not in update and (self.slots['equipment'] or 'equipment' in update):
+            update['start_date'] = None
         if not update:
             if self.pending is not None:  # keep the offer open rather than silently dropping it
                 return (f"Sorry, I didn't catch that. Reply yes to reserve the {item_name(self.pending['equipment_id'])}, "

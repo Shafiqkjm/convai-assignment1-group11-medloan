@@ -110,6 +110,27 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(len(a.service.reservations), 1)
 
 
+class IdAndDateChangeTests(unittest.TestCase):
+    def test_equipment_id_resolves_to_item_name(self):
+        a = MedLoan(stub_generate)
+        a.reply(f'i need eq003 from {D} for 7 days')
+        self.assertEqual(a.slots['equipment'], 'electric wheelchair')
+
+    def test_id_inside_sentence_without_model_help(self):
+        a = MedLoan(lambda m, tools=None: json.dumps(dict(equipment=None, start_date=None, duration_days=None)))
+        a.reply('eq003 for another date')
+        self.assertEqual(a.slots['equipment'], 'electric wheelchair')
+
+    def test_another_date_asks_for_new_start_date(self):
+        a = MedLoan(stub_generate)
+        a.reply(f'Standard wheelchair from {D} for 10 days')
+        reply = a.reply('i need for another date')
+        self.assertIsNone(a.slots['start_date'])
+        self.assertEqual(a.slots['equipment'], 'standard wheelchair')
+        self.assertEqual(a.slots['duration_days'], 10)
+        self.assertIn('start date', reply)
+
+
 class NegativeTests(unittest.TestCase):
     def agent(self):
         return MedLoan(stub_generate)
