@@ -48,3 +48,10 @@ The reference date is the day the code runs. D = reference date + 3 days. A seed
 
 
 
+
+## Tests
+Model-free tests (a stub replaces Qwen) cover the backend, the five scenarios and negative/edge inputs:
+
+```bash
+python -m unittest discover -s tests -v
+```
