@@ -131,6 +131,60 @@ class IdAndDateChangeTests(unittest.TestCase):
         self.assertIn('start date', reply)
 
 
+class GroundingTests(unittest.TestCase):
+    def test_hallucinated_equipment_does_not_overwrite_selection(self):
+        # The model "invents" an item for a date-only message; the stored item must survive.
+        a = MedLoan(lambda m, tools=None: json.dumps(dict(equipment='wheelchair', start_date=D, duration_days=None)))
+        a.slots['equipment'] = 'electric wheelchair'
+        a.reply(D)
+        self.assertEqual(a.slots['equipment'], 'electric wheelchair')
+
+    def test_eq003_flow_reports_unavailable(self):
+        # Model always hallucinates "wheelchair"; dates/durations come from the text.
+        def gen(m, tools=None):
+            text = m[-1]['content'].lower()
+            d = re.search(r'\d{4}-\d{2}-\d{2}', text)
+            n = re.fullmatch(r'\d+', text.strip())
+            return json.dumps(dict(equipment='eq003' if 'eq003' in text else 'wheelchair',
+                                   start_date=d.group(0) if d else None,
+                                   duration_days=int(n.group(0)) if n else None))
+        a = MedLoan(gen)
+        a.reply('i need eq003')
+        a.reply(D)
+        self.assertEqual(a.slots['equipment'], 'electric wheelchair')
+        self.assertIn('Unavailable', a.reply('5'))
+
+
+class RobustnessTests(unittest.TestCase):
+    def test_invented_start_date_ignored_when_message_has_no_date(self):
+        a = MedLoan(lambda m, tools=None: json.dumps(dict(equipment=None, start_date=str(REFERENCE_DATE + timedelta(days=5)), duration_days=14)))
+        a.slots.update(equipment='standard walker', start_date=D)
+        a.reply('for 2 weeks')
+        self.assertEqual(a.slots['start_date'], D)
+        self.assertEqual(a.slots['duration_days'], 14)
+
+    def test_invented_duration_ignored(self):
+        a = MedLoan(lambda m, tools=None: json.dumps(dict(equipment=None, start_date=None, duration_days=30)))
+        a.slots.update(equipment='standard walker', duration_days=3)
+        a.reply('starting tomorrow')
+        self.assertEqual(a.slots['duration_days'], 3)
+
+    def test_extra_model_field_is_not_a_hard_error(self):
+        a = MedLoan(lambda m, tools=None: json.dumps(dict(equipment=None, start_date=None, duration_days=None, answer='x')))
+        self.assertIn("didn't catch", a.reply('what is my reservation reference?'))
+
+    def test_typos_resolved(self):
+        for typo, expected in [('need a wheel chiar', 'wheelchair'), ('a walkr please', 'walker'), ('crutchs', 'crutches')]:
+            a = MedLoan(lambda m, tools=None: json.dumps(dict(equipment=None, start_date=None, duration_days=None)))
+            a.reply(typo)
+            found = core.search_equipment(a.slots['equipment'] or '')
+            self.assertTrue(found and found[0]['category'] in (expected, 'crutches'), typo)
+
+    def test_unrelated_words_not_fuzzy_matched(self):
+        self.assertIsNone(core.fuzzy_equipment('what is the weather like tomorrow'))
+        self.assertIsNone(core.fuzzy_equipment('reservation reference please'))
+
+
 class NegativeTests(unittest.TestCase):
     def agent(self):
         return MedLoan(stub_generate)

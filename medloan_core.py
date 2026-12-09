@@ -1,4 +1,4 @@
-import json, re, time, platform, copy
+import json, re, time, platform, copy, difflib
 from datetime import date, timedelta
 from uuid import uuid4
 from pydantic import BaseModel, Field, ConfigDict, ValidationError
@@ -145,6 +145,35 @@ Output: {{"equipment":null,"start_date":null,"duration_days":7}}
 class ModelOutputError(ValueError):
     """The NLU model's reply could not be used as a slot update."""
 
+DATE_HINT_RE = re.compile(r"\d{1,4}[-/.]\d{1,2}|\b\d{1,2}(?:st|nd|rd|th)\b|"
+                          r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|"
+                          r"\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|"
+                          r"\b(?:today|tomorrow|tonight|next|this|coming|weekend)\b")
+DURATION_HINT_RE = re.compile(r"\d|\b(?:day|days|week|weeks|month|months|fortnight|one|two|three|four|five|six|seven|eight|nine|ten)\b")
+SLOT_KEYS = ('equipment', 'start_date', 'duration_days')
+
+def fuzzy_equipment(text):
+    """Resolve a mistyped item ("wheel chiar", "walkr") to a unique inventory name or category."""
+    words = normalize_name(text).split()
+    targets = {}
+    for item in INVENTORY:
+        for key in ('name', 'category'):
+            targets[normalize_name(item[key]).replace(' ', '')] = normalize_name(item[key])
+    best = {}
+    for size in (1, 2, 3):
+        for i in range(len(words) - size + 1):
+            gram = ''.join(words[i:i + size])
+            if len(gram) < 5:
+                continue
+            for match in difflib.get_close_matches(gram, targets, n=2, cutoff=0.82):
+                best[targets[match]] = max(best.get(targets[match], 0), difflib.SequenceMatcher(None, gram, match).ratio())
+    if not best:
+        return None
+    ranked = sorted(best.items(), key=lambda kv: -kv[1])
+    if len(ranked) > 1 and ranked[0][1] - ranked[1][1] < 0.05:
+        return None  # ambiguous
+    return ranked[0][0]
+
 def extract_update(generate, text, state):
     # Resolve common relative dates with Python, not model arithmetic.
     # Use REFERENCE_DATE (not date.today()) so parsing and the past-date check agree.
@@ -164,6 +193,21 @@ def extract_update(generate, text, state):
     data = json.loads(raw)
     if not isinstance(data, dict):
         raise ModelOutputError('The language model did not return a JSON object')
+    # Keep only the expected slots: an extra key must never make the whole turn fail.
+    data = {key: data.get(key) for key in SLOT_KEYS}
+    # Ground dates and durations too: drop values the user's message gives no sign of.
+    if data['start_date'] is not None and not DATE_HINT_RE.search(lower):
+        data['start_date'] = None
+    if data['duration_days'] is not None and not DURATION_HINT_RE.search(lower):
+        data['duration_days'] = None
+    # Ground the equipment in the user's own words: small models sometimes invent an item
+    # (e.g. "wheelchair" for the message "26-12-12"), which would overwrite the real selection.
+    if isinstance(data.get('equipment'), str):
+        said_words = set(normalize_name(text).split())
+        if not set(normalize_name(data['equipment']).split()) <= said_words:
+            data['equipment'] = None
+    if data.get('equipment') is None and not search_equipment_mentions(text):
+        data['equipment'] = fuzzy_equipment(text)
     if start is not None:
         data['start_date'] = str(start)
     if duration:
