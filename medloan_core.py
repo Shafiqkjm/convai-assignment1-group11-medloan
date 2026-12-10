@@ -171,7 +171,12 @@ def fuzzy_equipment(text):
         return None
     ranked = sorted(best.items(), key=lambda kv: -kv[1])
     if len(ranked) > 1 and ranked[0][1] - ranked[1][1] < 0.05:
-        return None  # ambiguous
+        # Close scores are fine when one match contains the other ("standard wheelchair" vs "wheelchair"):
+        # the more specific name wins. Otherwise the typo is ambiguous.
+        first, second = ranked[0][0], ranked[1][0]
+        if first in second or second in first:
+            return max(first, second, key=len)
+        return None
     return ranked[0][0]
 
 def extract_update(generate, text, state):
@@ -400,6 +405,11 @@ def catalogue_text():
 
 ANOTHER_DATE_RE = re.compile(r"\b(another|different|other|new|later|earlier)\s+(date|dates|day|days|time|period)\b|\bchange (the )?(date|dates)\b")
 
+NUMBER_WORDS = dict(one=1, two=2, three=3, four=4, five=5, six=6, seven=7, eight=8, nine=9, ten=10)
+QUANTITY_RE = re.compile(r"\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:numbers?|units?|pieces?|pcs|items?|copies|of them|of these)\b"
+                         r"|\bx\s?(\d+)\b")
+RECAP_RE = re.compile(r"\b(booked|reserved|reservation|booking|reference)\b")
+
 HOW_TO_ASK = "Tell me the item, the start date and how many days you need it, e.g. \"foldable walker from tomorrow for 5 days\"."
 
 class MedLoan:
@@ -410,12 +420,23 @@ class MedLoan:
         self.history = []
         self.slots = dict(equipment=None, start_date=None, duration_days=None)
         self.pending = None
+        self.last_reservation = None
         self.trace = []
         self.last_observations = {}
 
     def reply(self, text):
         try:
-            answer = self._handle(text.strip())
+            note = ''
+            match = QUANTITY_RE.search(text)
+            if match:
+                raw = match.group(1) or match.group(2)
+                quantity = NUMBER_WORDS.get(raw, int(raw)) if raw else 1
+                text = ' '.join(QUANTITY_RE.sub(' ', text).split())  # a quantity must not be read as a duration
+                if quantity > 1:
+                    note = (f" Note: I can reserve only one unit per request, so I can't book {quantity} at once. "
+                            "Make a separate request for each unit.")
+            answer = 'Okay.' if match and not text.strip() else self._handle(text.strip())
+            answer += note
         except (ValueError, TypeError, RuntimeError) as exc:
             self.pending = None
             self.trace.append(dict(execution_mode='turn_error', error=str(exc)))  # full detail kept for debugging
@@ -436,6 +457,7 @@ class MedLoan:
             result = self.service.reserve(**pending)
             if result['status'] == 'success':
                 r = result['reservation']
+                self.last_reservation = r
                 return (f"Reservation confirmed: {item_name(r['equipment_id']).capitalize()}, "
                         f"{describe_period(r['start_date'], r['end_date'])}. Reference {r['reservation_id']}. "
                         "This is a simulated booking; no real equipment is reserved. Anything else I can check?")
@@ -456,6 +478,12 @@ class MedLoan:
             return 'Hello! I can check medical equipment loan availability. ' + HOW_TO_ASK
         if command in THANKS_PHRASES:
             return "You're welcome! Let me know if you need another item or different dates."
+        if RECAP_RE.search(command) and not search_equipment_mentions(command) and ('?' in text or 'reference' in command):
+            if self.last_reservation is None:
+                return "You haven't made a reservation in this session yet. " + HOW_TO_ASK
+            r = self.last_reservation
+            return (f"Your reservation: one {item_name(r['equipment_id'])}, {describe_period(r['start_date'], r['end_date'])}. "
+                    f"Reference {r['reservation_id']}. This is a simulated booking.")
         if HELP_RE.search(command) and not search_equipment_mentions(command) and not re.search(r'\d', command):
             return catalogue_text() + '\n' + HOW_TO_ASK
         try:

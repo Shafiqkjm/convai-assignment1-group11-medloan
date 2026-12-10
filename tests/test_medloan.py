@@ -171,7 +171,7 @@ class RobustnessTests(unittest.TestCase):
 
     def test_extra_model_field_is_not_a_hard_error(self):
         a = MedLoan(lambda m, tools=None: json.dumps(dict(equipment=None, start_date=None, duration_days=None, answer='x')))
-        self.assertIn("didn't catch", a.reply('what is my reservation reference?'))
+        self.assertIn("didn't catch", a.reply('tell me a joke please'))
 
     def test_typos_resolved(self):
         for typo, expected in [('need a wheel chiar', 'wheelchair'), ('a walkr please', 'walker'), ('crutchs', 'crutches')]:
@@ -180,9 +180,38 @@ class RobustnessTests(unittest.TestCase):
             found = core.search_equipment(a.slots['equipment'] or '')
             self.assertTrue(found and found[0]['category'] in (expected, 'crutches'), typo)
 
+    def test_typo_with_qualifier_prefers_specific_item(self):
+        self.assertEqual(core.fuzzy_equipment('ok standard wheel chairrr'), 'standard wheelchair')
+
     def test_unrelated_words_not_fuzzy_matched(self):
         self.assertIsNone(core.fuzzy_equipment('what is the weather like tomorrow'))
         self.assertIsNone(core.fuzzy_equipment('reservation reference please'))
+
+
+class QuantityAndRecapTests(unittest.TestCase):
+    def test_quantity_is_not_read_as_duration_and_user_is_told(self):
+        a = MedLoan(stub_generate)
+        a.reply(f'Standard wheelchair from {D} for 5 days')
+        reply = a.reply('ok standard wheelchair - 2 numbers')
+        self.assertEqual(a.slots['duration_days'], 5)
+        self.assertIn('only one unit', reply)
+
+    def test_quantity_only_message(self):
+        reply = MedLoan(stub_generate).reply('2 units')
+        self.assertIn('only one unit', reply)
+
+    def test_question_about_booking_does_not_create_new_offer(self):
+        a = MedLoan(stub_generate)
+        a.reply(f'Standard wheelchair from {D} for 2 days')
+        a.reply('yes')
+        reply = a.reply('so you booked for 2 days?')
+        self.assertIsNone(a.pending)
+        self.assertIn('MED-', reply)
+        self.assertIn('2 days', reply)
+        self.assertEqual(len(a.service.reservations), 2)  # seed + one booking
+
+    def test_recap_without_booking(self):
+        self.assertIn("haven't made a reservation", MedLoan(stub_generate).reply('what is my reservation reference?'))
 
 
 class NegativeTests(unittest.TestCase):
