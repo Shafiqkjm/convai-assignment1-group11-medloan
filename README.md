@@ -8,10 +8,10 @@ All data is synthetic. No patient data, payments or real bookings are involved.
 ## Members
 | Member | Reg. No. | Module |
 |---|---|---|
-| Shefeeque Mohammed | 2024ac05132 | _to be assigned_ |
-| Ansiya A.O. | 2024ac05253 | Toll calling and dialog |
-| Adetwar Vaibhav Sunil | 2025ab05205 | _to be assigned_ |
-| Pachigolla Balaji | 2025aa05629 | _to be assigned_ |
+| Shefeeque Mohammed | 2024ac05132 | Model Inference and NLU|
+| Ansiya A.O. | 2024ac05253 | Tool calling and dialog |
+| Adetwar Vaibhav Sunil | 2025ab05205 | UI and Evaluation|
+| Pachigolla Balaji | 2025aa05629 | Inventory and Reservation logic|
 
 ## Files
 | File | Purpose |
