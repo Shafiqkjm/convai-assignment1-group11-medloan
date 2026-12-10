@@ -133,6 +133,8 @@ NLU_PROMPT = f"""Extract only equipment, start_date, duration_days explicitly su
 Reference date: {REFERENCE_DATE}. Resolve relative dates against this date. Normalize equipment to lowercase singular names where possible.
 Return one JSON object with those three keys; use null for absent fields. Do not copy previous slots.
 Do not invent dates or durations. Preserve invalid numeric durations so validation can reject them.
+duration_days is the loan length only: never use a number of items or units ("3 quantities", "2 units") as duration_days.
+"after N days" / "in N days" sets start_date to N days after the reference date; it is not a duration.
 Examples:
 User: I need a wheelchair
 Output: {{"equipment":"wheelchair","start_date":null,"duration_days":null}}
@@ -149,8 +151,47 @@ DATE_HINT_RE = re.compile(r"\d{1,4}[-/.]\d{1,2}|\b\d{1,2}(?:st|nd|rd|th)\b|"
                           r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|"
                           r"\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|"
                           r"\b(?:today|tomorrow|tonight|next|this|coming|weekend)\b")
-DURATION_HINT_RE = re.compile(r"\d|\b(?:day|days|week|weeks|month|months|fortnight|one|two|three|four|five|six|seven|eight|nine|ten)\b")
 SLOT_KEYS = ('equipment', 'start_date', 'duration_days')
+
+COUNT_WORDS = {'a': 1, 'an': 1, 'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7,
+               'eight': 8, 'nine': 9, 'ten': 10, 'eleven': 11, 'twelve': 12, 'fourteen': 14, 'fifteen': 15,
+               'twenty': 20, 'thirty': 30}
+NUM = r"(\d{1,3}|" + '|'.join(sorted(COUNT_WORDS, key=len, reverse=True)) + r")"
+UNIT_DAYS = {'day': 1, 'week': 7, 'fortnight': 14, 'month': 30}
+# after 4 days / in 2 weeks / 3 days from now -> start date, not loan length
+OFFSET_RE = re.compile(rf"\b(?:after|in)\s+{NUM}\s+(day|week|fortnight|month)s?\b"
+                       rf"|(?<![\d-]){NUM}\s+(day|week|fortnight|month)s?\s+(?:from\s+(?:now|today)|later|hence)\b")
+# 7 days / two weeks / a month (lookbehind skips digits inside dates)
+SPAN_RE = re.compile(rf"(?<![\d-]){NUM}\s*-?\s*(day|week|fortnight|month)s?\b")
+
+def to_number(word):
+    if word.isdigit():
+        return int(word)
+    return COUNT_WORDS[word]
+
+def start_offset(lower):
+    m = OFFSET_RE.search(lower)
+    if m is None:
+        return None
+    if m.group(1):
+        return to_number(m.group(1)) * UNIT_DAYS[m.group(2)]
+    return to_number(m.group(3)) * UNIT_DAYS[m.group(4)]
+
+def stated_durations(lower):
+    # remove the offset part first so "after 4 days" is not read as a 4 day loan
+    text = OFFSET_RE.sub(' ', lower)
+    spans = []
+    for m in SPAN_RE.finditer(text):
+        spans.append(to_number(m.group(1)) * UNIT_DAYS[m.group(2)])
+    return spans
+
+def duration_matches(lower, value):
+    for days in stated_durations(lower):
+        if value == days:
+            return True
+        if days % 30 == 0 and days // 30 * 28 <= value <= days // 30 * 31:  # months are 28-31 days
+            return True
+    return False
 
 def fuzzy_equipment(text):
     """Resolve a mistyped item ("wheel chiar", "walkr") to a unique inventory name or category."""
@@ -201,10 +242,22 @@ def extract_update(generate, text, state):
     # Keep only the expected slots: an extra key must never make the whole turn fail.
     data = {key: data.get(key) for key in SLOT_KEYS}
     # Ground dates and durations too: drop values the user's message gives no sign of.
+    offset = start_offset(lower)
+    if offset is not None and start is None:
+        start = today + timedelta(days=offset)
     if data['start_date'] is not None and not DATE_HINT_RE.search(lower):
         data['start_date'] = None
-    if data['duration_days'] is not None and not DURATION_HINT_RE.search(lower):
-        data['duration_days'] = None
+    # model duration is kept only if the user actually wrote it (7 days, 2 weeks) or replied with just a number.
+    # "3 quantities" was earlier taken as 3 days.
+    if data['duration_days'] is not None:
+        just_number = re.fullmatch(r"\s*-?\d{1,3}\s*", lower) is not None
+        written = isinstance(data['duration_days'], int) and duration_matches(lower, data['duration_days'])
+        if not just_number and not written:
+            data['duration_days'] = None
+    if data['duration_days'] is None:
+        spans = set(stated_durations(lower))
+        if len(spans) == 1:
+            data['duration_days'] = spans.pop()
     # Ground the equipment in the user's own words: small models sometimes invent an item
     # (e.g. "wheelchair" for the message "26-12-12"), which would overwrite the real selection.
     if isinstance(data.get('equipment'), str):
@@ -406,8 +459,8 @@ def catalogue_text():
 ANOTHER_DATE_RE = re.compile(r"\b(another|different|other|new|later|earlier)\s+(date|dates|day|days|time|period)\b|\bchange (the )?(date|dates)\b")
 
 NUMBER_WORDS = dict(one=1, two=2, three=3, four=4, five=5, six=6, seven=7, eight=8, nine=9, ten=10)
-QUANTITY_RE = re.compile(r"\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:numbers?|units?|pieces?|pcs|items?|copies|of them|of these)\b"
-                         r"|\bx\s?(\d+)\b")
+QUANTITY_RE = re.compile(r"\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:numbers?|units?|pieces?|pcs|items?|copies|quantit(?:y|ies)|of them|of these)\b"
+                         r"|\b(?:x\s?|qty\s*:?\s*|quantity\s*(?:of|:|=)?\s*)(\d+)\b", re.I)
 RECAP_RE = re.compile(r"\b(booked|reserved|reservation|booking|reference)\b")
 
 HOW_TO_ASK = "Tell me the item, the start date and how many days you need it, e.g. \"foldable walker from tomorrow for 5 days\"."
@@ -430,7 +483,7 @@ class MedLoan:
             match = QUANTITY_RE.search(text)
             if match:
                 raw = match.group(1) or match.group(2)
-                quantity = NUMBER_WORDS.get(raw, int(raw)) if raw else 1
+                quantity = NUMBER_WORDS.get(raw.lower(), int(raw) if raw.isdigit() else 1) if raw else 1
                 text = ' '.join(QUANTITY_RE.sub(' ', text).split())  # a quantity must not be read as a duration
                 if quantity > 1:
                     note = (f" Note: I can reserve only one unit per request, so I can't book {quantity} at once. "

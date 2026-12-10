@@ -1,0 +1,146 @@
+"""Run the five demo scenarios and the negative/edge cases end to end and save the evidence.
+
+Usage:
+    python evaluate.py                 # real Qwen model (GPU: Qwen3-4B fp16, CPU: Qwen2.5-1.5B fp32)
+    python evaluate.py --repeats 3     # repeat every scenario 3 times (latency is averaged)
+    python evaluate.py --stub          # rule-based stub instead of the model (fast plumbing check)
+
+Writes, under --out (default docs/evidence):
+    scenario_results.json   every run: inputs, replies, pass/fail, latency, tool trace, final state
+    transcripts.md          one readable transcript per scenario plus a summary table, for the report
+
+Each scenario starts a fresh MedLoan session, so the seeded reservation (electric wheelchair,
+D to D+7) is the only booking at the start of every run.
+"""
+import argparse, json, os, platform, statistics, sys, time
+from datetime import timedelta
+
+import medloan_core as core
+from medloan_core import MedLoan, REFERENCE_DATE
+
+D = str(REFERENCE_DATE + timedelta(days=3))          # seeded electric wheelchair is booked D .. D+7
+D_PLUS_10 = str(REFERENCE_DATE + timedelta(days=13))  # S4 corrected return date
+PAST = str(REFERENCE_DATE - timedelta(days=5))
+
+# (id, title, inputs, expected behaviour, success criterion on (session, replies))
+SCENARIOS = [
+    ('S1', 'Availability check', [f'Foldable walker from {D} for 5 days'],
+     'Reports 2 foldable walkers available and offers to reserve',
+     lambda a, r: 'foldable walker: 2' in r[-1]),
+    ('S2', 'Missing information / context carry-over', ['I need a wheelchair', f'{D} for 7 days'],
+     'Asks for date and duration, keeps "wheelchair", then lists wheelchair stock',
+     lambda a, r: 'provide' in r[0].lower() and a.slots['equipment'] == 'wheelchair'
+     and 'standard wheelchair: 3' in r[-1]),
+    ('S3', 'Unavailable item -> alternatives', [f'Electric wheelchair from {D} for 7 days'],
+     'Electric wheelchair unavailable; offers standard and lightweight wheelchairs',
+     lambda a, r: 'Unavailable' in r[-1] and 'lightweight wheelchair: 2' in r[-1]
+     and 'standard wheelchair: 3' in r[-1]),
+    ('S4', 'User correction', [f'Standard wheelchair from {D} for 7 days', 'Change to 10 days'],
+     f'Duration updated to 10 days; return date moves to {D_PLUS_10}',
+     lambda a, r: a.slots['duration_days'] == 10 and D_PLUS_10 in r[-1]),
+    ('S5', 'Simulated reservation', [f'Lightweight wheelchair from {D} for 7 days', 'confirm', 'confirm'],
+     'One reservation created; a second "confirm" books nothing',
+     lambda a, r: 'confirmed' in r[1] and 'No pending' in r[2] and len(a.service.reservations) == 2),
+    ('N1', 'Negative: invalid duration', [f'Wheelchair from {D} for -5 days'],
+     'Rejects the request with a reason; no booking, nothing pending',
+     lambda a, r: not a.pending and len(a.service.reservations) == 1 and 'Unable to process' in r[-1]),
+    ('N2', 'Negative: confirm with nothing pending', ['confirm'],
+     'Explains there is nothing to confirm; no booking',
+     lambda a, r: 'No pending' in r[-1] and len(a.service.reservations) == 1),
+    ('N3', 'Edge: item not in inventory', [f'Oxygen cylinder from {D} for 5 days'],
+     'Says the item is not stocked and lists categories; nothing pending',
+     lambda a, r: 'not found' in r[-1].lower() and not a.pending),
+    ('N4', 'Edge: start date in the past', [f'Standard walker from {PAST} for 3 days'],
+     'Rejects the past date; no booking',
+     lambda a, r: 'past' in r[-1].lower() and not a.pending and len(a.service.reservations) == 1),
+]
+
+
+def run(generate, repeats):
+    records = []
+    for repeat in range(1, repeats + 1):
+        for case, title, inputs, expected, criterion in SCENARIOS:
+            session = MedLoan(generate)
+            replies, turn_seconds = [], []
+            for text in inputs:
+                t0 = time.perf_counter()
+                replies.append(session.reply(text))
+                turn_seconds.append(round(time.perf_counter() - t0, 3))
+            try:
+                passed = bool(criterion(session, replies))
+            except Exception:  # a crashing check is a failed check
+                passed = False
+            records.append(dict(case=case, title=title, repeat=repeat, expected=expected, passed=passed,
+                                seconds=round(sum(turn_seconds), 3), turn_seconds=turn_seconds,
+                                transcript=[dict(user=u, assistant=a) for u, a in zip(inputs, replies)],
+                                trace=session.trace, final_state=session.scratchpad(),
+                                reservations=session.service.reservations))
+            mark = 'PASS' if passed else 'FAIL'
+            print(f'[{mark}] {case} repeat {repeat}  {records[-1]["seconds"]:.2f}s', flush=True)
+    return records
+
+
+def write_markdown(path, records, config):
+    first = {}
+    for r in records:
+        first.setdefault(r['case'], r)
+    lines = ['# MedLoan scenario evidence', '',
+             'Generated by `python evaluate.py`. Do not edit by hand: rerun the script instead.', '',
+             '## Run configuration', '', '| Key | Value |', '|---|---|']
+    lines += [f'| {k} | {v} |' for k, v in config.items()]
+    lines += ['', '## Summary', '',
+              '| Case | Scenario | Expected | Passed | Mean latency (s) |', '|---|---|---|---|---|']
+    for case, rec in first.items():
+        runs = [r for r in records if r['case'] == case]
+        ok = sum(r['passed'] for r in runs)
+        mean = statistics.mean(r['seconds'] for r in runs)
+        lines.append(f"| {case} | {rec['title']} | {rec['expected']} | {ok}/{len(runs)} | {mean:.2f} |")
+    total = sum(r['passed'] for r in records)
+    lines += ['', f'**Pass rate: {total}/{len(records)} = {total / len(records):.1%}**', '',
+              '## Transcripts (first repeat of each case)', '']
+    for case, rec in first.items():
+        lines += [f"### {case} — {rec['title']}", '', f"Expected: {rec['expected']}  ",
+                  f"Result: {'PASS' if rec['passed'] else 'FAIL'} ({rec['seconds']:.2f}s)", '']
+        for turn in rec['transcript']:
+            lines += [f"> **User:** {turn['user']}", '>',
+                      '> **MedLoan:** ' + turn['assistant'].replace('\n', '\n> '), '']
+        modes = sorted({t.get('execution_mode', '?') for t in rec['trace']})
+        if modes:
+            lines += [f"Tool execution modes: {', '.join(modes)}", '']
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(lines) + '\n')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--repeats', type=int, default=2, help='runs per scenario (default 2)')
+    parser.add_argument('--stub', action='store_true', help='use the rule-based test stub instead of Qwen')
+    parser.add_argument('--out', default=os.path.join('docs', 'evidence'), help='output folder')
+    args = parser.parse_args()
+
+    if args.stub:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tests'))
+        from test_medloan import stub_generate
+        generate = stub_generate
+        config = dict(model='rule-based stub (tests/test_medloan.py)', python=platform.python_version())
+    else:
+        config = core.load_model()
+        generate = core.generate
+    config.update(reference_date=str(REFERENCE_DATE), repeats=args.repeats, decoding='greedy, max_new_tokens=256',
+                  run_at=time.strftime('%Y-%m-%d %H:%M:%S'), platform=platform.platform())
+
+    records = run(generate, args.repeats)
+    os.makedirs(args.out, exist_ok=True)
+    suffix = '_stub' if args.stub else ''
+    json_path = os.path.join(args.out, f'scenario_results{suffix}.json')
+    md_path = os.path.join(args.out, f'transcripts{suffix}.md')
+    with open(json_path, 'w', encoding='utf-8') as f:
+        json.dump(dict(config=config, records=records), f, indent=2, default=str)
+    write_markdown(md_path, records, config)
+    passed = sum(r['passed'] for r in records)
+    print(f'\nPass rate {passed}/{len(records)}. Wrote {json_path} and {md_path}')
+    return 0 if passed == len(records) else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
