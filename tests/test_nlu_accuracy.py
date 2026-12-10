@@ -53,6 +53,29 @@ class StartOffsetTests(unittest.TestCase):
         self.assertEqual(a.slots['duration_days'], 5)
 
 
+class TypedDateTests(unittest.TestCase):
+    def test_date_kept_when_model_misses_it(self):
+        a = MedLoan(empty_model)
+        reply = a.reply(f'foldable walker from {day(3)} for 5 days')
+        self.assertEqual(a.slots['start_date'], day(3))
+        self.assertIn('foldable walker: 2', reply)
+
+    def test_unquoted_date_from_model(self):
+        def unquoted(messages, tools=None):
+            return '' if tools else f'{{"equipment":"wheelchair","start_date":{day(3)},"duration_days":7}}'
+        a = MedLoan(unquoted)
+        self.assertIn('standard wheelchair: 3', a.reply(f'wheelchair from {day(3)} for 7 days'))
+
+    def test_end_date_two_dates_and_bad_date_are_not_start(self):
+        for text in [f'until {day(5)}', f'from {day(3)} to {day(5)}', f'{day(3)} or {day(5)}', 'from 2026-02-31']:
+            self.assertIsNone(core.typed_start_date(text), text)
+
+    def test_past_date_still_refused(self):
+        a = MedLoan(empty_model)
+        self.assertIn('past', a.reply(f'crutches from {day(-5)} for 3 days'))
+        self.assertIsNone(a.pending)
+
+
 class DurationTests(unittest.TestCase):
     def test_weeks_and_words(self):
         cases = [('standard walker from tomorrow for 2 weeks', 14),

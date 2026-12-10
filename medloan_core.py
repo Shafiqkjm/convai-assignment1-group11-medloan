@@ -133,8 +133,6 @@ NLU_PROMPT = f"""Extract only equipment, start_date, duration_days explicitly su
 Reference date: {REFERENCE_DATE}. Resolve relative dates against this date. Normalize equipment to lowercase singular names where possible.
 Return one JSON object with those three keys; use null for absent fields. Do not copy previous slots.
 Do not invent dates or durations. Preserve invalid numeric durations so validation can reject them.
-duration_days is the loan length only: never use a number of items or units ("3 quantities", "2 units") as duration_days.
-"after N days" / "in N days" sets start_date to N days after the reference date; it is not a duration.
 Examples:
 User: I need a wheelchair
 Output: {{"equipment":"wheelchair","start_date":null,"duration_days":null}}
@@ -163,6 +161,20 @@ OFFSET_RE = re.compile(rf"\b(?:after|in)\s+{NUM}\s+(day|week|fortnight|month)s?\
                        rf"|(?<![\d-]){NUM}\s+(day|week|fortnight|month)s?\s+(?:from\s+(?:now|today)|later|hence)\b")
 # 7 days / two weeks / a month (lookbehind skips digits inside dates)
 SPAN_RE = re.compile(rf"(?<![\d-]){NUM}\s*-?\s*(day|week|fortnight|month)s?\b")
+
+# a full date typed by the user; "until 2026-12-20" is an end date, so it is left out
+ISO_DATE_RE = re.compile(r"(?<![\d-])(\d{4}-\d{2}-\d{2})(?![\d-])")
+END_DATE_RE = re.compile(r"\b(?:until|till|through|to|by)\s+\d{4}-\d{2}-\d{2}")
+
+def typed_start_date(lower):
+    """Return the start date if the message has exactly one full date, else None."""
+    found = ISO_DATE_RE.findall(lower)
+    if len(found) != 1 or END_DATE_RE.search(lower):
+        return None
+    try:
+        return date.fromisoformat(found[0])
+    except ValueError:  # e.g. 2026-02-31
+        return None
 
 def to_number(word):
     if word.isdigit():
@@ -236,6 +248,7 @@ def extract_update(generate, text, state):
                 {'role':'user','content':text}]
     raw = generate(messages)
     raw = re.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip())
+    raw = re.sub(r':\s*(\d{4}-\d{2}-\d{2})(?=\s*[,}])', r': "\1"', raw)  # small model sometimes forgets the quotes
     data = json.loads(raw)
     if not isinstance(data, dict):
         raise ModelOutputError('The language model did not return a JSON object')
@@ -245,6 +258,8 @@ def extract_update(generate, text, state):
     offset = start_offset(lower)
     if offset is not None and start is None:
         start = today + timedelta(days=offset)
+    if start is None:
+        start = typed_start_date(lower)  # do not depend on the model to copy the date
     if data['start_date'] is not None and not DATE_HINT_RE.search(lower):
         data['start_date'] = None
     # model duration is kept only if the user actually wrote it (7 days, 2 weeks) or replied with just a number.
