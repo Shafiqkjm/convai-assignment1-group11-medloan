@@ -6,12 +6,12 @@ Project 11: **Medical equipment loan assistant**. It checks a mock equipment inv
 All data is synthetic. No patient data, payments or real bookings are involved.
 
 ## Members
-| Member | Reg. No. | Module |
+| Member | Reg. No. | Contribution |
 |---|---|---|
-| Shefeeque Mohammed | 2024ac05132 | Model Inference and NLU|
-| Ansiya A.O. | 2024ac05253 | Tool calling and dialog |
-| Adetwar Vaibhav Sunil | 2025ab05205 | UI and Evaluation|
-| Pachigolla Balaji | 2025aa05629 | Inventory and Reservation logic|
+| Shefeeque Mohammed | 2024ac05132 | Main assistant: inventory, understanding messages, stock checks, conversation flow and tests |
+| Ansiya A.O. | 2024ac05253 | Project notebook: problem definition, design notes, notebook chat and evaluation |
+| Adetwar Vaibhav Sunil | 2025ab05205 | Streamlit chat page, package list, evaluation script, and reading dates and quantities |
+| Pachigolla Balaji | 2025aa05629 | 29 automated tests: conversation flow, missing details, stock and double bookings, loan dates, and invalid or unsafe requests |
 
 ## Files
 | File | Purpose |
