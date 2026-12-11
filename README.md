@@ -66,5 +66,3 @@ Runs S1–S5 and the negative/edge cases N1–N4 in fresh sessions, repeats each
 python evaluate.py --repeats 2       # writes docs/evidence/transcripts.md and scenario_results.json
 python evaluate.py --stub            # fast plumbing check without the model (N3 needs the real model)
 ```
-
-Commit the files in `docs/evidence/` from the Prayogshala run: they are the transcript evidence for the report.
